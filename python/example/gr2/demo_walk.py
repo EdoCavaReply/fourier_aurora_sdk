@@ -356,7 +356,8 @@ def main():
     # ============================================================
     policy_file_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
-        "policy_jit.pt",
+        "policies",
+        "policy_jit.pt"
     )
     policy_model = torch.jit.load(policy_file_path, map_location=torch.device('cpu'))
 
