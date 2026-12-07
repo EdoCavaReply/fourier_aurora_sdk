@@ -30,9 +30,9 @@ class GR2WalkDemo:
 
     DEFAULT_JOINT_POSITION = numpy.array([
         # left leg
-        -0.1309, 0.0, 0.2618, 0.2618, -0.1309, 0,
+        -0.1309, 0.0, 0.0, 0.2618, -0.1309, 0,
         # right leg
-        -0.1309, 0.0, 0.2618, 0.2618, -0.1309, 0,
+        -0.1309, 0.0, 0.0, 0.2618, -0.1309, 0,
     ])
 
     GRAVITY_VECTOR = numpy.array([0.0, 0.0, -1.0])

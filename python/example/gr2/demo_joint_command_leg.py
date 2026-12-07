@@ -102,8 +102,8 @@ current_pos = {
 print(f"  Left leg: {[f'{p:.3f}' for p in current_pos['left_leg']]}")
 print(f"  Right leg: {[f'{p:.3f}' for p in current_pos['right_leg']]}")
 target_pos = {
-    'left_leg': [-0.1309, 0.0, 0.2618, 0.2618, -0.1309, 0.0],
-    'right_leg': [-0.1309, 0.0, 0.2618, 0.2618, -0.1309, 0.0],
+    'left_leg': [-0.1309, 0.0, 0.0, 0.2618, -0.1309, 0.0],
+    'right_leg': [-0.1309, 0.0, 0.0, 0.2618, -0.1309, 0.0],
 }
 
 print("\nMoving to target positions one joint at a time...")
