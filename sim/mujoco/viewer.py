@@ -20,11 +20,16 @@ import contextlib
 import math
 import os
 import queue
+import re
+import shutil
 import sys
+import tempfile
 import threading
+import traceback
 import time
 from typing import Callable, Optional, Tuple, Union
 import weakref
+from xml.dom import minidom
 
 import glfw
 import mujoco
@@ -59,6 +64,25 @@ _LoaderWithPathType = Callable[[], Tuple[mujoco.MjModel, mujoco.MjData, str]]
 _InternalLoaderType = Union[LoaderType, _LoaderWithPathType]
 
 _Simulate = _simulate.Simulate
+
+# hoist definition
+
+hoist_state = {
+    "enabled": True,
+    "ratio": 1.0,
+    "reattach": False,
+}
+
+hoist_last_action_time = 0.0
+hoist_target_z = 1.05
+hoist_kp = 500.0
+hoist_kd = 120.0
+hoist_xy_kp = 160.0
+hoist_xy_kd = 80.0
+hoist_attitude_kp = 0.0
+hoist_attitude_kd = 0.0
+hoist_release_duration = 3.0
+hoist_initial_position = None
 
 
 class Handle:
@@ -124,15 +148,15 @@ class Handle:
     self.close()
 
 def format_xml(element, indent="  ") -> str:
-    """ 将 ElementTree 元素格式化为带缩进的 XML 字符串 """
-    # 生成原始 XML 字符串
+    """Format an ElementTree element as indented XML."""
+    # Generate the original XML string
     raw_xml = ET.tostring(element, encoding="utf-8").decode()
-    
-    # 使用 minidom 美化
+
+    # Use minidom to pretty-print the XML
     reparsed = minidom.parseString(raw_xml)
     pretty_xml = reparsed.toprettyxml(indent=indent, encoding="utf-8").decode()
-    
-    # 去除 minidom 添加的多余空行
+
+    # Remove extra blank lines added by minidom
     pretty_xml = re.sub(r'\n\s*\n', '\n', pretty_xml)
     return pretty_xml
 # Abstract base dispatcher class for systems that require UI calls to be made
@@ -150,19 +174,26 @@ def _file_loader(path: str, terrain_path: str) -> _LoaderWithPathType:
   """Loads an MJCF model from file path."""
 
   def load(path=path, terrain_path=terrain_path) -> Tuple[mujoco.MjModel, mujoco.MjData, str]:
-    # 解析机器人 XML
+    # Parse the robot XML
     robot_tree = ET.parse(path)
-    
-    # 解析地形 XML
+
+    # Parse the terrain XML
     terrain_tree = ET.parse(terrain_path)
     terrain_root = terrain_tree.getroot()
 
     for child in terrain_root:
       for grandsun in child:
         robot_tree.find(".//"+child.tag).append(grandsun)
-    
-    # 保存新的带地形的xml
-    main_with_terrain_path = path[:-8] + "main_with_terrain.xml"
+
+    # Copy the robot resource tree to a writable temporary location, preserving
+    # relative paths used by includes, meshes, and textures.
+    robot_resource_directory = os.path.dirname(os.path.dirname(path))
+    robot_name = os.path.basename(robot_resource_directory)
+    temporary_resource_directory = os.path.join(tempfile.gettempdir(), 'fourier_mujoco', robot_name)
+    shutil.copytree(robot_resource_directory, temporary_resource_directory, dirs_exist_ok=True)
+
+    temporary_mjcf_directory = os.path.join(temporary_resource_directory, 'mjcf')
+    main_with_terrain_path = os.path.join(temporary_mjcf_directory, 'main_with_terrain.xml')
     robot_tree.write(main_with_terrain_path)
 
     m = mujoco.MjModel.from_xml_path(main_with_terrain_path)
@@ -349,7 +380,7 @@ def _launch_internal(
   cam = mujoco.MjvCamera()
   opt = mujoco.MjvOption()
   pert = mujoco.MjvPerturb()
-  simulate = _Simulate(scn, cam, opt, pert, run_physics_thread)
+  simulate = _Simulate(scn, cam, opt, pert, run_physics_thread, lambda *args: None)
 
   # Initialize GLFW if not using mjpython.
   if _MJPYTHON is None:
@@ -392,10 +423,66 @@ def launch(model: Optional[mujoco.MjModel] = None,
   _launch_internal(
       model, data, run_physics_thread=True, loader=loader)
 
+def hoist_key_callback(key):
+    """Toggle release/reattach with R or Space, with key debounce."""
+    global hoist_last_action_time
 
+    if key not in (glfw.KEY_R, glfw.KEY_SPACE):
+        return
+
+    now = time.monotonic()
+    if now - hoist_last_action_time < 0.5:
+        return
+
+    hoist_last_action_time = now
+
+    if hoist_state["enabled"]:
+        hoist_state["enabled"] = False
+        print("Rilascio dell'argano avviato.", flush=True)
+    else:
+        hoist_state["enabled"] = True
+        hoist_state["ratio"] = 1.0
+        hoist_state["reattach"] = True
+        print("Argano riattivato.", flush=True)
+            
 def launch_from_path(path: str, terrain_path: str) -> None:
-  """Launches the Simulate GUI from file path."""
-  _launch_internal(run_physics_thread=True, loader=_file_loader(path, terrain_path))
+  """Launches the Simulate GUI from file path using the passive viewer API."""
+  import mujoco.viewer as mujoco_viewer
+
+  result = _file_loader(path, terrain_path)()
+  model, data = result[:2]
+
+  # MuJoCo 2.3.x calls glfw.set_key_callback(None, None) during passive launch.
+  # With this GLFW binding that call raises TypeError, so ignore window=None
+  # resets while preserving callbacks on real windows.
+  original_set_key_callback = glfw.set_key_callback
+  def safe_set_key_callback(window, callback):
+      if window is None:
+          return None
+      return original_set_key_callback(window, callback)
+  glfw.set_key_callback = safe_set_key_callback
+
+  handle = mujoco_viewer.launch_passive(
+      model,
+      data,
+      key_callback=hoist_key_callback,
+  )
+  print("Passive viewer handle acquired:", handle.is_running(), flush=True)
+
+  while handle.is_running():
+    try:
+      with handle.lock():
+        simulator_state_pub(model, data)
+        apply_control(model, data)
+        apply_hoist(model, data)
+        mujoco.mj_step(model, data)
+      handle.sync()
+      time.sleep(0.001)
+    except Exception:
+      traceback.print_exc()
+      break
+
+  handle.close()
 
 
 def launch_passive(model: mujoco.MjModel, data: mujoco.MjData) -> Handle:
@@ -437,12 +524,12 @@ def motion_cap(model, data)-> None:
     global last_save_time
     file_path="motion_data.txt"
 
-    # 获取当前时间
+    # Get the current time
     current_time = time.time()
 
-    # 判断是否到达保存数据的时间间隔（0.008333秒）
+    # Check whether the save interval has elapsed (0.008333 seconds)
     if current_time - last_save_time >= 0.008333:
-        # 记录当前时间为上次保存时间
+        # Record the current time as the last save time
         last_save_time = current_time
 
         sensor_id_jointpos = 0
@@ -465,16 +552,17 @@ def motion_cap(model, data)-> None:
         pos = data.sensordata[sensor_id:sensor_id + 3]
         sensor_id = sensor_id + 3
 
-        # 将时间戳、位置、姿态、关节位置和关节速度合并为一个数据
+        # Combine timestamp, position, orientation, joint position, and joint velocity into one data record
         out_data = np.concatenate([[*pos, *quat, *q]])
 
-        # 将数据追加到文件中
+        # Append the record to the file
         with open(file_path, "a") as file:
-            np.savetxt(file, [out_data], delimiter=" ", fmt="%.6f")  # 以6位小数格式存储
-  
+            np.savetxt(file, [out_data], delimiter=" ", fmt="%.6f")  # Store values with six decimal places
+
+
 def simulator_state_pub(model, data)-> None:
     msg = simulator_pub_msg.simulator_pub_msg()
-    msg.timestamp = int(time.time() * 1000.0)  # 当前时间戳，以毫秒为单位
+    msg.timestamp = int(time.time() * 1000.0)  # Timestamp in milliseconds
     msg.motorNum = model.nu
 
     sensor_id_jointpos = 0
@@ -536,26 +624,100 @@ def apply_control(model, data) -> None:
                          + kd * (lcm_sub_msg.qDotCmd - data.sensordata[sensor_id_jointvel:sensor_id_jointvel + model.nu]) \
                          + lcm_sub_msg.torqCmd
 
+def apply_hoist(model, data):
+    global hoist_initial_position
+
+    attachment_id = mujoco.mj_name2id(
+        model,
+        mujoco.mjtObj.mjOBJ_BODY,
+        "waist_yaw_link",
+    )
+
+    if attachment_id < 0:
+        attachment_id = mujoco.mj_name2id(
+            model,
+            mujoco.mjtObj.mjOBJ_BODY,
+            "base",
+        )
+
+    if attachment_id < 0:
+        return
+
+    torso_id = attachment_id
+
+    # Clear previous Cartesian force/torque before applying the support.
+    data.xfrc_applied[torso_id, :] = 0.0
+
+    if not hoist_state["enabled"]:
+        hoist_state["ratio"] = max(
+            0.0,
+            hoist_state["ratio"]
+            - model.opt.timestep / hoist_release_duration,
+        )
+
+    ratio = hoist_state["ratio"]
+    if ratio <= 0.0:
+        return
+
+    position = data.xipos[torso_id].copy()
+    velocity = data.cvel[torso_id, 3:6].copy()
+    angular_velocity = data.cvel[torso_id, 0:3].copy()
+
+    if hoist_state["reattach"]:
+        hoist_state["reattach"] = False
+
+    if hoist_initial_position is None:
+        hoist_initial_position = position.copy()
+
+    total_mass = float(np.sum(model.body_mass))
+    gravity = abs(float(model.opt.gravity[2]))
+    weight = total_mass * gravity
+
+    force = np.zeros(3)
+
+    # Keep the winch point near its initial XY position.
+    force[:2] = (
+        hoist_xy_kp * (hoist_initial_position[:2] - position[:2])
+        - hoist_xy_kd * velocity[:2]
+    )
+
+    # Support exactly the selected fraction of weight, plus a strong height
+    # spring-damper.  This force is NOT multiplied by ratio twice.
+    force[2] = (
+        ratio * weight
+        + hoist_kp * (hoist_initial_position[2] - position[2])
+        - hoist_kd * velocity[2]
+    )
+
+    # During the suspension test, do not add roll/pitch torque: it can make
+    # the robot swing instead of hanging calmly.
+    torque = np.zeros(3)
+
+    data.xfrc_applied[torso_id, 0:3] = force
+    data.xfrc_applied[torso_id, 3:6] = torque
+
+def main(argv) -> None:
+    del argv
+    print("viewer main entered", flush=True)
+    if _MJCF_PATH.value is not None and _TERRAIN_PATH.value is not None:
+      print("launching from paths", flush=True)
+      launch_from_path(os.path.expanduser(_MJCF_PATH.value), os.path.expanduser(_TERRAIN_PATH.value))
+
 if __name__ == '__main__':
   from absl import app  # pylint: disable=g-import-not-at-top
   from absl import flags  # pylint: disable=g-import-not-at-top
 
   _MJCF_PATH = flags.DEFINE_string('mjcf', None, 'Path to MJCF file.')
   _TERRAIN_PATH = flags.DEFINE_string('terrain', None, 'Path to TERRAIN file.')
+
   global lc
   global lcm_sub_msg_decoder, lcm_sub_msg
   global lcm_sub_thread
-  lc = lcm.LCM()    
-  
+
+  lc = lcm.LCM()
   lcm_sub_msg_decoder = simulator_sub_msg.simulator_sub_msg()
   lcm_sub_msg = None
   lcm_sub_thread = threading.Thread(target=lcm_message_handler_loop)
   lcm_sub_thread.start()
-  def main(argv) -> None:
-    del argv
-    if _MJCF_PATH.value is not None and _TERRAIN_PATH.value is not None:
-      launch_from_path(os.path.expanduser(_MJCF_PATH.value), os.path.expanduser(_TERRAIN_PATH.value))
-    else:
-      launch()
 
   app.run(main)

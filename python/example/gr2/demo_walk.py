@@ -167,7 +167,7 @@ def algorithm():
     if policy_action is None:
         policy_action = numpy.zeros(policy_control_num_of_joints)
 
-    # 转换为 torch
+    # Convert observations to torch tensors
     torch_commands = torch.from_numpy(commands_filtered).float().unsqueeze(0)
     torch_base_measured_quat = torch.from_numpy(base_measured_quat).float().unsqueeze(0)
     torch_base_measured_angular_velocity = torch.from_numpy(base_measured_angular_velocity).float().unsqueeze(0)
@@ -212,7 +212,7 @@ def algorithm():
         min=torch.from_numpy(action_clip_min).float().unsqueeze(0),
         max=torch.from_numpy(action_clip_max).float().unsqueeze(0),
     )
-    # 记录上一次的 action
+    # Store the previous action
     policy_action = torch_policy_action.float().numpy().squeeze(0)
     torch_joint_target_position_from_policy = torch_policy_action \
                                                 + torch_default_joint_position
@@ -375,4 +375,4 @@ def main():
         
 if __name__ == "__main__":
     main()
-    
+
