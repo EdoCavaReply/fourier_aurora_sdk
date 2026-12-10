@@ -1,15 +1,14 @@
-import argparse
 import os
-import subprocess
 import sys
+import subprocess
 
 def list_robot_names(base_directory):
     try:
-        # List all subdirectories under the resources directory
+        # 列出资源目录下的所有子目录
         robot_names = [name for name in os.listdir(base_directory) if os.path.isdir(os.path.join(base_directory, name))]
-        # Remove the 'terrain' or 'terrains' directory
+        # 移除名为 'terrain' 的元素
         robot_names = [name for name in robot_names if name.lower() != 'terrains']
-        robot_names.sort()  # Return the robot names in sorted order
+        robot_names.sort()  # 或者使用 sorted(robot_names) 来返回一个新排序的列表
         return robot_names
     except Exception as e:
         print("Error listing robot names:", e)
@@ -17,75 +16,74 @@ def list_robot_names(base_directory):
 
 def list_terrain_names(base_directory):
     try:
-        # List terrain XML files in the resources directory
+        # 列出资源目录下的所有子目录
         terrain_names = [name for name in os.listdir(base_directory) if name.endswith('.xml')]
-        terrain_names.sort()  # Return the terrain names in sorted order
+        terrain_names.sort()  # 或者使用 sorted(terrain_names) 来返回一个新排序的列表
         return terrain_names
     except Exception as e:
         print("Error listing terrain names:", e)
         return []
 
-def start_viewer(resources_directory=None, terrains_directory=None):
-    # Set the target directory and its subdirectories
-    base_viewer_directory = os.path.abspath(os.path.join(os.path.dirname(__file__), 'mujoco'))
-    resources_directory = os.path.abspath(resources_directory or '/usr/local/resources')
-    terrains_directory = os.path.abspath(terrains_directory or '/usr/local/terrains')
-    viewer_path = os.path.join(base_viewer_directory, 'viewer.py')  # Full viewer script path
-
-    # List available robot names
+def start_viewer():
+    # 设置目标目录及其子目录
+    base_viewer_directory = os.path.abspath(os.path.join(os.path.dirname(__file__), '../sim/mujoco/'))
+    resources_directory = '/usr/local/resources'  # 资源目录的绝对路径
+    viewer_path = os.path.join(base_viewer_directory, 'viewer.py')  # viewer.py 的完整路径
+  
+    # 列出可用的机器人名称
     robot_names = list_robot_names(resources_directory)
     if robot_names:
-        print("\033[31mAvailable robot names: \033[0m")
+        print("\033[31m可选择的机器人名称: \033[0m")
         for idx, name in enumerate(robot_names):
-            print(f"\033[31m{idx}: {name}\033[0m")  # Red terminal text
+            print(f"\033[31m{idx}: {name}\033[0m")  # 红色字体输出
     else:
-        print("No robot names found.")
+        print("没有找到任何机器人名称。")
         return
 
-    # Select the robot by entering its index
-    robot_name_input = input("Enter the index of the robot to start: ")
-
-    # Process the numeric selection
+    # 输入启动的机器人名称，允许输入数字以选择
+    robot_name_input = input("请输入启动的机器人序号: ")
+    
+    # 处理输入
     if robot_name_input.isdigit():
         index = int(robot_name_input)
         if 0 <= index < len(robot_names):
-            robot_name = robot_names[index]
+            robot_name = robot_names[index].upper()  # 根据索引选择并转换为大写
         else:
-            print("Invalid selection. Enter a valid index.")
+            print("无效的选择，请输入有效的序列号。")
             return
     else:
-        print("Invalid input. Enter a numeric index.")
+        print("无效的输入，请输入数字。")
         return
 
     xml_path = os.path.join(resources_directory, robot_name, 'mjcf', 'main.xml')
 
-    # List available terrain names
-    terrain_names = list_terrain_names(terrains_directory)
+    # 列出可用的地形名称
+    terrain_names = list_terrain_names(os.path.join(resources_directory, '../terrains'))
     if terrain_names:
-        print("\033[31mAvailable terrain names: \033[0m")
+        print("\033[31m可选择地形名称: \033[0m")
         for idx, name in enumerate(terrain_names):
-            print(f"\033[31m{idx}: {name[:-4].upper()}\033[0m")  # Red terminal text
+            print(f"\033[31m{idx}: {name[:-4].upper()}\033[0m")  # 红色字体输出
     else:
-        print("No terrain names found.")
+        print("没有找到任何地形名称。")
         return
+    
+    # 输入启动的地形名称，允许输入数字以选择
+    terrain_name_input = input("请输入启动的地形序号: ")
 
-    # Select the terrain by entering its index
-    terrain_name_input = input("Enter the index of the terrain to start: ")
-
-    # Process the numeric selection
+    # 处理输入
     if terrain_name_input.isdigit():
         index = int(terrain_name_input)
         if 0 <= index < len(terrain_names):
             terrain_name = terrain_names[index]
         else:
-            print("Invalid selection. Enter a valid index.")
+            print("无效的选择，请输入有效的序列号。")
             return
     else:
-        print("Invalid input. Enter a numeric index.")
+        print("无效的输入，请输入数字。")
         return
-    terrain_path = os.path.join(terrains_directory, terrain_name)
+    terrain_path = os.path.join(resources_directory, '../terrains', terrain_name)
 
-    # Verify required paths
+    # 确保路径存在
     if not os.path.exists(viewer_path):
         print("Viewer script not found at:", viewer_path)
         return
@@ -98,51 +96,35 @@ def start_viewer(resources_directory=None, terrains_directory=None):
         return
 
     try:
-        # Ensure Python 3 is used to run viewer.py
-        # Use the active environment (for example, (aurora)) rather than hardcoding
-        # system Python, which does not see packages installed in that environment.
-        # Use an interpreter that actually has the MuJoCo viewer dependencies.
-        candidates = [sys.executable]
-        conda_prefix = os.environ.get('CONDA_PREFIX')
-        if conda_prefix:
-            candidates.append(os.path.join(conda_prefix, 'bin', 'python'))
-        candidates.extend([
-            '/home/edoardo-cavallotti/miniconda3/envs/aurora/bin/python',
-            '/usr/bin/python3',
-        ])
-
-        python_executable = None
-        for candidate in dict.fromkeys(candidates):
-            if not os.path.isfile(candidate):
-                continue
-            probe = subprocess.run(
-                [candidate, '-c', 'import glfw, mujoco'],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            if probe.returncode == 0:
-                python_executable = candidate
-                break
-
-        if python_executable is None:
-            print("No Python environment with glfw and mujoco was found.")
-            return
-
-        print("Starting viewer with:", python_executable)
-
+        # 确保使用 Python 3 来运行 viewer.py
+        python_executable = '/usr/bin/python3'  # 根据你的系统路径调整
         process = subprocess.Popen(
             [python_executable, viewer_path, '--mjcf', xml_path, '--terrain', terrain_path],
-            stdin=subprocess.DEVNULL,
-            stdout=open('/tmp/fourier_viewer.out', 'a'),
-            stderr=open('/tmp/fourier_viewer.err', 'a'),
-            start_new_session=True,
+            stdout=subprocess.PIPE,  # 重定向标准输出
+            stderr=subprocess.PIPE,   # 重定向标准错误
+            text=False                # 以字节模式处理输出
         )
 
         print("Viewer started with PID:", process.pid)
 
-        # Do not pipe stdout/stderr or inherit launcher stdin: blocking pipe
-        # reads can make the launcher report or treat a still-running GUI incorrectly.
-        return
+        # 实时输出 viewer 的消息
+        while True:
+            output = process.stdout.readline()
+            if output == b'' and process.poll() is not None:
+                break
+            if output:
+                print(output.decode('latin-1').strip())  # 使用 latin-1 解码
+
+        # 获取错误信息
+        stderr_output = process.stderr.read()
+        if stderr_output:
+            print(stderr_output.decode('latin-1').strip())
+
+    except KeyboardInterrupt:
+        print("Terminating viewer...")
+        process.terminate()  # 发送终止信号给子进程
+        process.wait()       # 等待子进程结束
+        print("Viewer terminated.")
 
     except Exception as e:
         print("Error starting viewer:", e)
@@ -150,22 +132,4 @@ def start_viewer(resources_directory=None, terrains_directory=None):
             print("Output may contain non-UTF-8 characters.")
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Launch the MuJoCo robot viewer")
-    parser.add_argument(
-        "--resources",
-        default="/usr/local/resources",
-        help="Directory containing extracted robot resource folders",
-    )
-    parser.add_argument(
-        "--terrains",
-        default="/usr/local/terrains",
-        help="Directory containing extracted terrain XML files",
-    )
-    args = parser.parse_args()
-
-    if not os.path.isdir(args.resources):
-        parser.error(f"Resources directory not found: {args.resources}")
-    if not os.path.isdir(args.terrains):
-        parser.error(f"Terrains directory not found: {args.terrains}")
-
-    start_viewer(args.resources, args.terrains)
+    start_viewer()
